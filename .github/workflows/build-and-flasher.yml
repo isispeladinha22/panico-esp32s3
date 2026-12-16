@@ -33,7 +33,7 @@ jobs:
           source /opt/esp/idf/export.sh
           idf.py set-target esp32s3
           idf.py build
-          idf.py merge-bin -o build/panico-s3-merged.bin
+          idf.py merge-bin -o panico-s3-merged.bin
           ls -lh build/panico-s3-merged.bin
 
       - name: Prepare Web Flasher bundle
