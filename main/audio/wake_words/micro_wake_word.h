@@ -55,10 +55,12 @@ private:
     std::string wake_word_display_;
     std::string last_detected_wake_word_;
 
-    float probability_cutoff_ = 0.80f;
-    size_t sliding_window_size_ = 5;
+    float probability_cutoff_ = 0.78f;
+    float speaking_probability_cutoff_ = 0.92f;
+    size_t sliding_window_size_ = 4;
     int input_frames_per_invoke_ = 3;
     int accumulated_frames_ = 0;
+    int64_t ignore_until_us_ = 0;
 
     std::atomic<bool> running_{false};
     std::mutex input_buffer_mutex_;

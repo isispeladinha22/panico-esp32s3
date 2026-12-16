@@ -10,6 +10,7 @@
 #include <esp_log.h>
 #include <esp_timer.h>
 
+#include "application.h"
 #include "audio_service.h"
 
 #include <frontend.h>
@@ -219,6 +220,10 @@ void MicroWakeWord::Start() {
     std::lock_guard<std::mutex> lock(input_buffer_mutex_);
     ResetStreamingState();
     input_buffer_.clear();
+    // Ignore residual audio in the AFE ring buffer for 1.5s when entering speaking state
+    const bool is_speaking =
+        Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
+    ignore_until_us_ = is_speaking ? (esp_timer_get_time() + 1500000LL) : 0;
     running_ = true;
 }
 
@@ -339,6 +344,11 @@ bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count, size
         prob = out->data.f[0];
     }
 
+    if (esp_timer_get_time() < ignore_until_us_) {
+        recent_probabilities_.clear();
+        return false;
+    }
+
     recent_probabilities_.push_back(prob);
     while (recent_probabilities_.size() > sliding_window_size_) {
         recent_probabilities_.pop_front();
@@ -353,9 +363,12 @@ bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count, size
         sum += p;
     }
     const float avg_prob = sum / static_cast<float>(recent_probabilities_.size());
-    if (avg_prob >= probability_cutoff_) {
-        ESP_LOGI(TAG, "Wake word '%s' detected! avg_prob=%.3f (cutoff=%.2f)",
-                 wake_word_display_.c_str(), avg_prob, probability_cutoff_);
+    const bool is_speaking =
+        Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
+    const float active_cutoff = is_speaking ? speaking_probability_cutoff_ : probability_cutoff_;
+    if (avg_prob >= active_cutoff) {
+        ESP_LOGI(TAG, "Wake word '%s' detected! avg_prob=%.3f (cutoff=%.2f, speaking=%d)",
+                 wake_word_display_.c_str(), avg_prob, active_cutoff, is_speaking ? 1 : 0);
         return true;
     }
     return false;
