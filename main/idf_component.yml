@@ -1,6 +1,7 @@
 ## IDF Component Manager Manifest File (Panico S3 minimal headless build)
 dependencies:
   78/esp-wifi-connect: ~4.0.0
+  78/esp-ml307: ~3.8.3
   78/xiaozhi-fonts: ~2.0.0
   espressif/esp_audio_effects: ~1.3.0
   espressif/esp_audio_codec: ~2.5.0
