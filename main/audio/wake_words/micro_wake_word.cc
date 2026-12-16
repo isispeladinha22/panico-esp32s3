@@ -1,0 +1,440 @@
+// main/audio/wake_words/micro_wake_word.cc
+#include "micro_wake_word.h"
+
+#include <algorithm>
+#include <cassert>
+#include <cmath>
+#include <cstring>
+
+#include <esp_heap_caps.h>
+#include <esp_log.h>
+#include <esp_timer.h>
+
+#include "audio_service.h"
+
+#include "tensorflow/lite/experimental/microfrontend/lib/frontend.h"
+#include "tensorflow/lite/experimental/microfrontend/lib/frontend_util.h"
+#include "tensorflow/lite/micro/micro_allocator.h"
+#include "tensorflow/lite/micro/micro_interpreter.h"
+#include "tensorflow/lite/micro/micro_mutable_op_resolver.h"
+#include "tensorflow/lite/micro/micro_resource_variable.h"
+#include "tensorflow/lite/schema/schema_generated.h"
+
+#define TAG "MicroWakeWord"
+
+extern const uint8_t _binary_panico_tflite_start[] asm("_binary_panico_tflite_start");
+extern const uint8_t _binary_panico_tflite_end[] asm("_binary_panico_tflite_end");
+
+using MwwOpResolver = tflite::MicroMutableOpResolver<24>;
+
+MicroWakeWord::MicroWakeWord() : wake_word_opus_() {
+#ifdef CONFIG_MICRO_WAKE_WORD_DISPLAY
+    wake_word_display_ = CONFIG_MICRO_WAKE_WORD_DISPLAY;
+#else
+    wake_word_display_ = "Pânico";
+#endif
+#ifdef CONFIG_MICRO_WAKE_WORD_THRESHOLD
+    probability_cutoff_ = CONFIG_MICRO_WAKE_WORD_THRESHOLD / 100.0f;
+#endif
+#ifdef CONFIG_MICRO_WAKE_WORD_SLIDING_WINDOW
+    sliding_window_size_ = CONFIG_MICRO_WAKE_WORD_SLIDING_WINDOW;
+#endif
+}
+
+MicroWakeWord::~MicroWakeWord() {
+    delete interpreter_;
+    interpreter_ = nullptr;
+    delete static_cast<MwwOpResolver*>(op_resolver_);
+    op_resolver_ = nullptr;
+
+    if (frontend_state_ != nullptr) {
+        FrontendFreeStateContents(frontend_state_);
+        heap_caps_free(frontend_state_);
+        frontend_state_ = nullptr;
+    }
+    if (tensor_arena_ != nullptr) {
+        heap_caps_free(tensor_arena_);
+        tensor_arena_ = nullptr;
+    }
+    if (var_arena_ != nullptr) {
+        heap_caps_free(var_arena_);
+        var_arena_ = nullptr;
+    }
+    if (wake_word_encode_task_stack_ != nullptr) {
+        heap_caps_free(wake_word_encode_task_stack_);
+    }
+    if (wake_word_encode_task_buffer_ != nullptr) {
+        heap_caps_free(wake_word_encode_task_buffer_);
+    }
+}
+
+bool MicroWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* /*models_list*/) {
+    codec_ = codec;
+
+    const size_t model_size =
+        static_cast<size_t>(_binary_panico_tflite_end - _binary_panico_tflite_start);
+    ESP_LOGI(TAG, "Loading embedded microWakeWord model (%u bytes), phrase='%s', cutoff=%.2f",
+             static_cast<unsigned>(model_size), wake_word_display_.c_str(), probability_cutoff_);
+
+    const tflite::Model* model = tflite::GetModel(_binary_panico_tflite_start);
+    if (model == nullptr || model->version() != TFLITE_SCHEMA_VERSION) {
+        ESP_LOGE(TAG, "Invalid TFLite model or schema version mismatch");
+        return false;
+    }
+
+    // Initialize micro_speech frontend matching pymicro-features parameters
+    frontend_state_ = static_cast<FrontendState*>(
+        heap_caps_calloc(1, sizeof(FrontendState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (frontend_state_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate FrontendState");
+        return false;
+    }
+
+    FrontendConfig frontend_cfg = {};
+    FrontendFillConfigWithDefaults(&frontend_cfg);
+    frontend_cfg.window.size_ms = 30;
+    frontend_cfg.window.step_size_ms = 10;
+    frontend_cfg.filterbank.num_channels = kFeatureSliceSize;
+    frontend_cfg.filterbank.lower_band_limit = 125.0f;
+    frontend_cfg.filterbank.upper_band_limit = 7500.0f;
+    frontend_cfg.noise_reduction.smoothing_bits = 10;
+    frontend_cfg.noise_reduction.even_smoothing = 0.025f;
+    frontend_cfg.noise_reduction.odd_smoothing = 0.06f;
+    frontend_cfg.noise_reduction.min_signal_remaining = 0.05f;
+    frontend_cfg.pcan_gain_control.enable_pcan = 1;
+    frontend_cfg.pcan_gain_control.strength = 0.95f;
+    frontend_cfg.pcan_gain_control.offset = 80.0f;
+    frontend_cfg.pcan_gain_control.gain_bits = 21;
+    frontend_cfg.log_scale.enable_log = 1;
+    frontend_cfg.log_scale.scale_shift = 6;
+
+    if (!FrontendPopulateState(&frontend_cfg, frontend_state_, kSampleRate)) {
+        ESP_LOGE(TAG, "Failed to initialize microfrontend state");
+        return false;
+    }
+
+    tensor_arena_ = static_cast<uint8_t*>(
+        heap_caps_aligned_alloc(16, kTensorArenaSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    var_arena_ = static_cast<uint8_t*>(
+        heap_caps_aligned_alloc(16, kVarArenaSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (tensor_arena_ == nullptr || var_arena_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate TFLite arenas in PSRAM");
+        return false;
+    }
+
+    auto* resolver = new MwwOpResolver();
+    op_resolver_ = resolver;
+    resolver->AddCallOnce();
+    resolver->AddVarHandle();
+    resolver->AddReadVariable();
+    resolver->AddAssignVariable();
+    resolver->AddConv2D();
+    resolver->AddDepthwiseConv2D();
+    resolver->AddFullyConnected();
+    resolver->AddStridedSlice();
+    resolver->AddConcatenation();
+    resolver->AddSplit();
+    resolver->AddSplitV();
+    resolver->AddReshape();
+    resolver->AddExpandDims();
+    resolver->AddLogistic();
+    resolver->AddQuantize();
+    resolver->AddDequantize();
+    resolver->AddAdd();
+    resolver->AddMul();
+    resolver->AddMean();
+    resolver->AddPad();
+    resolver->AddTranspose();
+    resolver->AddShape();
+    resolver->AddPack();
+    resolver->AddSlice();
+
+    auto* var_allocator = tflite::MicroAllocator::Create(var_arena_, kVarArenaSize);
+    if (var_allocator == nullptr) {
+        ESP_LOGE(TAG, "Failed to create variable allocator");
+        return false;
+    }
+    resource_variables_ = tflite::MicroResourceVariables::Create(var_allocator, 32);
+    if (resource_variables_ == nullptr) {
+        ESP_LOGE(TAG, "Failed to create MicroResourceVariables");
+        return false;
+    }
+
+    interpreter_ = new tflite::MicroInterpreter(
+        model, *resolver, tensor_arena_, kTensorArenaSize, resource_variables_);
+    if (interpreter_->AllocateTensors() != kTfLiteOk) {
+        ESP_LOGE(TAG, "AllocateTensors failed (arena=%u bytes)",
+                 static_cast<unsigned>(kTensorArenaSize));
+        return false;
+    }
+
+    TfLiteTensor* input = interpreter_->input(0);
+    if (input == nullptr || input->dims == nullptr || input->dims->size < 3) {
+        ESP_LOGE(TAG, "Unexpected model input tensor shape");
+        return false;
+    }
+    input_frames_per_invoke_ = input->dims->data[1];
+    const int input_bins = input->dims->data[2];
+    ESP_LOGI(TAG, "microWakeWord ready: input=[1, %d, %d] type=%d arena_used=%u bytes",
+             input_frames_per_invoke_, input_bins, input->type,
+             static_cast<unsigned>(interpreter_->arena_used_bytes()));
+
+    input_buffer_.reserve(kFeatureStepSamples * 4);
+
+#if CONFIG_SEND_WAKE_WORD_DATA
+    if (!wake_word_audio_cache_.Initialize(kSampleRate * 2)) {
+        ESP_LOGW(TAG, "Wake-word audio upload disabled: PSRAM cache allocation failed");
+    }
+#endif
+    return true;
+}
+
+void MicroWakeWord::ResetStreamingState() {
+    accumulated_frames_ = 0;
+    recent_probabilities_.clear();
+    if (frontend_state_ != nullptr) {
+        FrontendReset(frontend_state_);
+    }
+    if (interpreter_ != nullptr) {
+        interpreter_->Reset();
+    }
+}
+
+void MicroWakeWord::OnWakeWordDetected(std::function<void(const std::string& wake_word)> callback) {
+    wake_word_detected_callback_ = std::move(callback);
+}
+
+std::vector<std::string> MicroWakeWord::GetWakeWords() const {
+    if (interpreter_ == nullptr || wake_word_display_.empty()) {
+        return {};
+    }
+    return {wake_word_display_};
+}
+
+void MicroWakeWord::Start() {
+    std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+    ResetStreamingState();
+    input_buffer_.clear();
+    running_ = true;
+}
+
+void MicroWakeWord::Stop() {
+    running_ = false;
+    std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+    input_buffer_.clear();
+    ResetStreamingState();
+}
+
+size_t MicroWakeWord::GetFeedSize() {
+    return kFeatureStepSamples;
+}
+
+void MicroWakeWord::Feed(const std::vector<int16_t>& data) {
+    FeedSamples(data.data(), data.size(), false);
+}
+
+void MicroWakeWord::FeedMono(const int16_t* data, size_t samples) {
+    FeedSamples(data, samples, true);
+}
+
+void MicroWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono) {
+    if (interpreter_ == nullptr || data == nullptr || samples == 0) {
+        return;
+    }
+
+    std::lock_guard<std::mutex> lock(input_buffer_mutex_);
+    if (!running_) {
+        return;
+    }
+
+    if (!mono && codec_ != nullptr && codec_->input_channels() > 1) {
+        const size_t ch = codec_->input_channels();
+        for (size_t i = 0; i < samples; i += ch) {
+            input_buffer_.push_back(data[i]);
+        }
+    } else {
+        input_buffer_.insert(input_buffer_.end(), data, data + samples);
+    }
+
+    while (input_buffer_.size() >= static_cast<size_t>(kFeatureStepSamples) && running_) {
+#if CONFIG_SEND_WAKE_WORD_DATA
+        wake_word_audio_cache_.Store(input_buffer_.data(), kFeatureStepSamples);
+#endif
+        if (ProcessAudioChunk(input_buffer_.data(), kFeatureStepSamples)) {
+            last_detected_wake_word_ = wake_word_display_;
+            running_ = false;
+            input_buffer_.clear();
+            ResetStreamingState();
+            if (wake_word_detected_callback_) {
+                wake_word_detected_callback_(last_detected_wake_word_);
+            }
+            break;
+        }
+        input_buffer_.erase(input_buffer_.begin(), input_buffer_.begin() + kFeatureStepSamples);
+    }
+}
+
+bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count) {
+    size_t num_samples_read = 0;
+    FrontendOutput output = FrontendProcessSamples(frontend_state_, samples, count, &num_samples_read);
+    if (output.size != static_cast<size_t>(kFeatureSliceSize)) {
+        return false;
+    }
+
+    TfLiteTensor* input = interpreter_->input(0);
+    const float in_scale = input->params.scale;
+    const int32_t in_zero = input->params.zero_point;
+    const size_t offset = static_cast<size_t>(accumulated_frames_) * kFeatureSliceSize;
+
+    // microWakeWord scales frontend uint16 values by 0.0390625 (1 / 25.6) before quantization
+    constexpr float kFrontendScale = 0.0390625f;
+    if (input->type == kTfLiteInt8) {
+        int8_t* dst = input->data.int8 + offset;
+        for (int i = 0; i < kFeatureSliceSize; ++i) {
+            const float fval = static_cast<float>(output.values[i]) * kFrontendScale;
+            const int32_t q = static_cast<int32_t>(std::lroundf(fval / in_scale)) + in_zero;
+            dst[i] = static_cast<int8_t>(std::clamp<int32_t>(q, -128, 127));
+        }
+    } else if (input->type == kTfLiteUInt8) {
+        uint8_t* dst = input->data.uint8 + offset;
+        for (int i = 0; i < kFeatureSliceSize; ++i) {
+            const float fval = static_cast<float>(output.values[i]) * kFrontendScale;
+            const int32_t q = static_cast<int32_t>(std::lroundf(fval / in_scale)) + in_zero;
+            dst[i] = static_cast<uint8_t>(std::clamp<int32_t>(q, 0, 255));
+        }
+    } else {
+        float* dst = input->data.f + offset;
+        for (int i = 0; i < kFeatureSliceSize; ++i) {
+            dst[i] = static_cast<float>(output.values[i]) * kFrontendScale;
+        }
+    }
+
+    accumulated_frames_++;
+    if (accumulated_frames_ < input_frames_per_invoke_) {
+        return false;
+    }
+    accumulated_frames_ = 0;
+
+    if (interpreter_->Invoke() != kTfLiteOk) {
+        ESP_LOGE(TAG, "TFLite Invoke failed");
+        return false;
+    }
+
+    TfLiteTensor* out = interpreter_->output(0);
+    float prob = 0.0f;
+    if (out->type == kTfLiteUInt8) {
+        prob = (static_cast<float>(out->data.uint8[0]) - out->params.zero_point) * out->params.scale;
+    } else if (out->type == kTfLiteInt8) {
+        prob = (static_cast<float>(out->data.int8[0]) - out->params.zero_point) * out->params.scale;
+    } else {
+        prob = out->data.f[0];
+    }
+
+    recent_probabilities_.push_back(prob);
+    while (recent_probabilities_.size() > sliding_window_size_) {
+        recent_probabilities_.pop_front();
+    }
+
+    if (recent_probabilities_.size() < sliding_window_size_) {
+        return false;
+    }
+
+    float sum = 0.0f;
+    for (float p : recent_probabilities_) {
+        sum += p;
+    }
+    const float avg_prob = sum / static_cast<float>(recent_probabilities_.size());
+    if (avg_prob >= probability_cutoff_) {
+        ESP_LOGI(TAG, "Wake word '%s' detected! avg_prob=%.3f (cutoff=%.2f)",
+                 wake_word_display_.c_str(), avg_prob, probability_cutoff_);
+        return true;
+    }
+    return false;
+}
+
+void MicroWakeWord::EncodeWakeWordData() {
+    const size_t stack_size = 4096 * 7;
+    wake_word_opus_.clear();
+    if (wake_word_encode_task_stack_ == nullptr) {
+        wake_word_encode_task_stack_ =
+            static_cast<StackType_t*>(heap_caps_malloc(stack_size, MALLOC_CAP_SPIRAM));
+        assert(wake_word_encode_task_stack_ != nullptr);
+    }
+    if (wake_word_encode_task_buffer_ == nullptr) {
+        wake_word_encode_task_buffer_ =
+            static_cast<StaticTask_t*>(heap_caps_malloc(sizeof(StaticTask_t), MALLOC_CAP_INTERNAL));
+        assert(wake_word_encode_task_buffer_ != nullptr);
+    }
+
+    wake_word_encode_task_ = xTaskCreateStatic(
+        [](void* arg) {
+            auto* self = static_cast<MicroWakeWord*>(arg);
+            auto start_time = esp_timer_get_time();
+            esp_opus_enc_config_t opus_enc_cfg = AS_OPUS_ENC_CONFIG();
+            void* encoder_handle = nullptr;
+            auto ret = esp_opus_enc_open(&opus_enc_cfg, sizeof(esp_opus_enc_config_t), &encoder_handle);
+            if (encoder_handle == nullptr) {
+                ESP_LOGE(TAG, "Failed to create wake-word Opus encoder: %d", ret);
+                self->wake_word_audio_cache_.Clear();
+                {
+                    std::lock_guard<std::mutex> lock(self->wake_word_mutex_);
+                    self->wake_word_opus_.emplace_back();
+                    self->wake_word_cv_.notify_all();
+                }
+                vTaskDelete(nullptr);
+                return;
+            }
+
+            int frame_size = 0;
+            int outbuf_size = 0;
+            esp_opus_enc_get_frame_size(encoder_handle, &frame_size, &outbuf_size);
+            frame_size /= sizeof(int16_t);
+            int packets = 0;
+            std::vector<int16_t> in_buffer(frame_size);
+            esp_audio_enc_in_frame_t in = {};
+            esp_audio_enc_out_frame_t out = {};
+            const size_t cached_samples = self->wake_word_audio_cache_.Size();
+
+            for (size_t offset = 0; offset + static_cast<size_t>(frame_size) <= cached_samples;
+                 offset += frame_size) {
+                if (self->wake_word_audio_cache_.Read(offset, in_buffer.data(), frame_size) !=
+                    static_cast<size_t>(frame_size)) {
+                    break;
+                }
+                std::vector<uint8_t> opus_buf(outbuf_size);
+                in.buffer = reinterpret_cast<uint8_t*>(in_buffer.data());
+                in.len = frame_size * sizeof(int16_t);
+                out.buffer = opus_buf.data();
+                out.len = outbuf_size;
+                out.encoded_bytes = 0;
+                ret = esp_opus_enc_process(encoder_handle, &in, &out);
+                if (ret == ESP_AUDIO_ERR_OK) {
+                    std::lock_guard<std::mutex> lock(self->wake_word_mutex_);
+                    self->wake_word_opus_.emplace_back(opus_buf.data(),
+                                                       opus_buf.data() + out.encoded_bytes);
+                    self->wake_word_cv_.notify_all();
+                    ++packets;
+                }
+            }
+            self->wake_word_audio_cache_.Clear();
+            esp_opus_enc_close(encoder_handle);
+            ESP_LOGI(TAG, "Encoded microWakeWord into %d opus packets in %ld ms", packets,
+                     static_cast<long>((esp_timer_get_time() - start_time) / 1000));
+            {
+                std::lock_guard<std::mutex> lock(self->wake_word_mutex_);
+                self->wake_word_opus_.emplace_back();
+                self->wake_word_cv_.notify_all();
+            }
+            vTaskDelete(nullptr);
+        },
+        "encode_mww", stack_size, this, 2, wake_word_encode_task_stack_,
+        wake_word_encode_task_buffer_);
+}
+
+bool MicroWakeWord::GetWakeWordOpus(std::vector<uint8_t>& opus) {
+    std::unique_lock<std::mutex> lock(wake_word_mutex_);
+    wake_word_cv_.wait(lock, [this]() { return !wake_word_opus_.empty(); });
+    opus.swap(wake_word_opus_.front());
+    wake_word_opus_.pop_front();
+    return !opus.empty();
+}

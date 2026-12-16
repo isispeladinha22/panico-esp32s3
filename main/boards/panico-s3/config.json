@@ -1,0 +1,15 @@
+{
+    "type": "panico-s3",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "panico-s3",
+            "sdkconfig_append": [
+                "CONFIG_BOARD_TYPE_PANICO_S3=y",
+                "CONFIG_LANGUAGE_PT_BR=y",
+                "CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y",
+                "CONFIG_PARTITION_TABLE_CUSTOM_FILENAME=\"partitions/v2/16m.csv\""
+            ]
+        }
+    ]
+}

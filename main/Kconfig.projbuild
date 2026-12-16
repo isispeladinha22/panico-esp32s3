@@ -1,0 +1,206 @@
+menu "Xiaozhi Assistant (Panico S3)"
+
+config OTA_URL
+    string "Default OTA URL"
+    default "https://api.tenclass.net/xiaozhi/ota/"
+    help
+        The application will access this URL to check for new firmwares and server address.
+
+choice
+    prompt "Flash Assets"
+    default FLASH_DEFAULT_ASSETS
+    help
+        Select the assets to flash.
+
+    config FLASH_NONE_ASSETS
+        bool "Do not flash assets"
+    config FLASH_DEFAULT_ASSETS
+        bool "Flash Default Assets"
+    config FLASH_CUSTOM_ASSETS
+        bool "Flash Custom Assets"
+endchoice
+
+config CUSTOM_ASSETS_FILE
+    depends on FLASH_CUSTOM_ASSETS
+    string "Custom Assets File"
+    default "assets.bin"
+    help
+        The custom assets file to flash.
+        It can be a local file relative to the project directory or a remote url.
+
+choice
+    prompt "Default Language"
+    default LANGUAGE_PT_BR
+    help
+        Select device language
+
+    config LANGUAGE_PT_BR
+        bool "Portuguese (Brazil)"
+    config LANGUAGE_EN_US
+        bool "English"
+endchoice
+
+choice BOARD_TYPE
+    prompt "Target Board"
+    default BOARD_TYPE_PANICO_S3
+    help
+        Select the physical board hardware implementation.
+
+    config BOARD_TYPE_PANICO_S3
+        bool "Panico ESP32-S3 N16R8 (Headless + INMP441 + MAX98357A + 6 Eye LEDs)"
+        depends on IDF_TARGET_ESP32S3
+endchoice
+
+choice DISPLAY_STYLE
+    prompt "Select display style"
+    default USE_DEFAULT_MESSAGE_STYLE
+
+    config USE_DEFAULT_MESSAGE_STYLE
+        bool "Enable default message style"
+endchoice
+
+choice WAKE_WORD_TYPE
+    prompt "Wake Word Implementation Type"
+    default USE_MICRO_WAKE_WORD
+    help
+        Choose the type of wake word implementation to use.
+
+    config WAKE_WORD_DISABLED
+        bool "Disabled"
+        help
+            Disable wake word detection
+
+    config USE_MICRO_WAKE_WORD
+        bool "MicroWakeWord TFLite model (Custom trained .tflite)"
+        depends on IDF_TARGET_ESP32S3 && SPIRAM
+        help
+            Embedded custom microWakeWord INT8 TFLite model (main/audio/wake_words/models/panico.tflite)
+
+    config USE_AFE_WAKE_WORD
+        bool "Wakenet model with AFE"
+        depends on IDF_TARGET_ESP32S3 && SPIRAM
+        help
+            Prebuilt ESP-SR WakeNet model with AFE
+
+    config USE_CUSTOM_WAKE_WORD
+        bool "Multinet model (Custom Wake Word)"
+        depends on IDF_TARGET_ESP32S3 && SPIRAM
+        help
+            Custom wake word via ESP-SR MultiNet
+endchoice
+
+config MICRO_WAKE_WORD_DISPLAY
+    string "MicroWakeWord Display Phrase"
+    default "Pânico"
+    depends on USE_MICRO_WAKE_WORD
+    help
+        Phrase sent to the server when the custom microWakeWord triggers
+
+config MICRO_WAKE_WORD_THRESHOLD
+    int "MicroWakeWord Detection Threshold (%)"
+    default 90
+    range 1 99
+    depends on USE_MICRO_WAKE_WORD
+    help
+        Average probability cutoff (1-99). Higher = fewer false positives, lower = more sensitive.
+
+config MICRO_WAKE_WORD_SLIDING_WINDOW
+    int "MicroWakeWord Sliding Window Size (frames)"
+    default 5
+    range 1 20
+    depends on USE_MICRO_WAKE_WORD
+    help
+        Number of consecutive streaming outputs averaged before triggering.
+
+config CUSTOM_WAKE_WORD
+    string "Custom Wake Word"
+    default "pa ni ko"
+    depends on USE_CUSTOM_WAKE_WORD
+    help
+        Custom Wake Word phonetic string
+
+config WAKE_WORD_DISPLAY_NAME
+    string "Wake word display name for the startup hint"
+    default "Pânico"
+
+config WAKE_WORD_MODEL_ID
+    string "Wake word model id for the startup hint"
+    default ""
+
+config CUSTOM_WAKE_WORD_DISPLAY
+    string "Custom Wake Word Display"
+    default "Pânico"
+    depends on USE_CUSTOM_WAKE_WORD
+    help
+        Greeting sent to the server after wake word detection
+
+config CUSTOM_WAKE_WORD_THRESHOLD
+    int "Custom Wake Word Threshold (%)"
+    default 20
+    range 1 99
+    depends on USE_CUSTOM_WAKE_WORD
+    help
+        Custom Wake Word Threshold, range 1-99, the smaller the more sensitive, default 20
+
+config SEND_WAKE_WORD_DATA
+    bool "Send Wake Word Data"
+    default y
+    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD || USE_MICRO_WAKE_WORD
+    help
+        Send wake word data to the server as the first message of the conversation and wait for response
+
+config WAKE_WORD_DETECTION_IN_LISTENING
+    bool "Enable Wake Word Detection in Listening Mode"
+    default n
+    depends on USE_AFE_WAKE_WORD || USE_CUSTOM_WAKE_WORD || USE_MICRO_WAKE_WORD
+    help
+        Enable wake word detection while in listening mode.
+
+config USE_AUDIO_PROCESSOR
+    bool "Enable AFE Audio Processing"
+    default y
+    depends on IDF_TARGET_ESP32S3 && SPIRAM
+    help
+        Enable the shared AFE uplink path with VAD.
+
+config USE_DEVICE_AEC
+    bool "Enable Device-Side AEC"
+    default n
+    depends on USE_AUDIO_PROCESSOR
+    help
+        Requires a playback reference channel (not used on simplex MAX98357A).
+
+config USE_SERVER_AEC
+    bool "Enable Server-Side AEC (Unstable)"
+    default n
+    depends on USE_AUDIO_PROCESSOR
+
+config USE_AUDIO_DEBUGGER
+    bool "Enable Audio Debugger"
+    default n
+    help
+        Send audio data through UDP to the host machine
+
+config AUDIO_DEBUG_UDP_SERVER
+    string "Audio Debug UDP Server Address"
+    default "192.168.2.100:8000"
+    depends on USE_AUDIO_DEBUGGER
+
+config RECEIVE_CUSTOM_MESSAGE
+    bool "Enable Custom Message Reception"
+    default n
+
+menu "WiFi Configuration Method"
+    config USE_HOTSPOT_WIFI_PROVISIONING
+        bool "Hotspot"
+        default y
+        help
+            Use WiFi Hotspot to transmit WiFi configuration data
+    config USE_ESP_BLUFI_WIFI_PROVISIONING
+        bool "ESP-BluFi"
+        select BT_ENABLED
+        select BT_BLE_42_FEATURES_SUPPORTED
+        select BT_BLE_BLUFI_ENABLE
+endmenu
+
+endmenu

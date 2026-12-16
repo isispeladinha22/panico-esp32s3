@@ -1,0 +1,16 @@
+{
+  "name": "Pânico — Xiaozhi ESP32-S3 N16R8",
+  "version": "1.0.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        {
+          "path": "panico-s3-merged.bin",
+          "offset": 0
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,64 @@
+name: Build Panico S3 & Deploy Web Flasher
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v6.1
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check panico.tflite exists
+        run: |
+          ls -lh main/audio/wake_words/models/panico.tflite
+
+      - name: Build ESP32-S3 firmware
+        run: |
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py merge-bin -o build/panico-s3-merged.bin
+          ls -lh build/panico-s3-merged.bin
+
+      - name: Prepare Web Flasher bundle
+        run: |
+          mkdir -p pages_dist
+          cp web-flasher/index.html pages_dist/
+          cp web-flasher/manifest.json pages_dist/
+          cp build/panico-s3-merged.bin pages_dist/
+
+      - name: Upload merged firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: panico-s3-firmware
+          path: build/panico-s3-merged.bin
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages_dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
