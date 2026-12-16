@@ -27,6 +27,12 @@ extern const uint8_t _binary_panico_tflite_end[] asm("_binary_panico_tflite_end"
 
 using MwwOpResolver = tflite::MicroMutableOpResolver<24>;
 
+struct MicroWakeWord::TfliteState {
+    std::unique_ptr<MwwOpResolver> resolver;
+    tflite::MicroResourceVariables* resource_variables = nullptr;
+    std::unique_ptr<tflite::MicroInterpreter> interpreter;
+};
+
 MicroWakeWord::MicroWakeWord() : wake_word_opus_() {
 #ifdef CONFIG_MICRO_WAKE_WORD_DISPLAY
     wake_word_display_ = CONFIG_MICRO_WAKE_WORD_DISPLAY;
@@ -42,10 +48,7 @@ MicroWakeWord::MicroWakeWord() : wake_word_opus_() {
 }
 
 MicroWakeWord::~MicroWakeWord() {
-    delete interpreter_;
-    interpreter_ = nullptr;
-    delete static_cast<MwwOpResolver*>(op_resolver_);
-    op_resolver_ = nullptr;
+    tflite_.reset();
 
     if (frontend_state_ != nullptr) {
         FrontendFreeStateContents(frontend_state_);
@@ -122,8 +125,9 @@ bool MicroWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* /*models_list*
         return false;
     }
 
-    auto* resolver = new MwwOpResolver();
-    op_resolver_ = resolver;
+    tflite_ = std::make_unique<TfliteState>();
+    tflite_->resolver = std::make_unique<MwwOpResolver>();
+    auto* resolver = tflite_->resolver.get();
     resolver->AddCallOnce();
     resolver->AddVarHandle();
     resolver->AddReadVariable();
@@ -154,21 +158,21 @@ bool MicroWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* /*models_list*
         ESP_LOGE(TAG, "Failed to create variable allocator");
         return false;
     }
-    resource_variables_ = tflite::MicroResourceVariables::Create(var_allocator, 32);
-    if (resource_variables_ == nullptr) {
+    tflite_->resource_variables = tflite::MicroResourceVariables::Create(var_allocator, 32);
+    if (tflite_->resource_variables == nullptr) {
         ESP_LOGE(TAG, "Failed to create MicroResourceVariables");
         return false;
     }
 
-    interpreter_ = new tflite::MicroInterpreter(
-        model, *resolver, tensor_arena_, kTensorArenaSize, resource_variables_);
-    if (interpreter_->AllocateTensors() != kTfLiteOk) {
+    tflite_->interpreter = std::make_unique<tflite::MicroInterpreter>(
+        model, *resolver, tensor_arena_, kTensorArenaSize, tflite_->resource_variables);
+    if (tflite_->interpreter->AllocateTensors() != kTfLiteOk) {
         ESP_LOGE(TAG, "AllocateTensors failed (arena=%u bytes)",
                  static_cast<unsigned>(kTensorArenaSize));
         return false;
     }
 
-    TfLiteTensor* input = interpreter_->input(0);
+    TfLiteTensor* input = tflite_->interpreter->input(0);
     if (input == nullptr || input->dims == nullptr || input->dims->size < 3) {
         ESP_LOGE(TAG, "Unexpected model input tensor shape");
         return false;
@@ -177,7 +181,7 @@ bool MicroWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* /*models_list*
     const int input_bins = input->dims->data[2];
     ESP_LOGI(TAG, "microWakeWord ready: input=[1, %d, %d] type=%d arena_used=%u bytes",
              input_frames_per_invoke_, input_bins, input->type,
-             static_cast<unsigned>(interpreter_->arena_used_bytes()));
+             static_cast<unsigned>(tflite_->interpreter->arena_used_bytes()));
 
     input_buffer_.reserve(kFeatureStepSamples * 4);
 
@@ -195,8 +199,8 @@ void MicroWakeWord::ResetStreamingState() {
     if (frontend_state_ != nullptr) {
         FrontendReset(frontend_state_);
     }
-    if (interpreter_ != nullptr) {
-        interpreter_->Reset();
+    if (tflite_ && tflite_->interpreter) {
+        tflite_->interpreter->Reset();
     }
 }
 
@@ -205,7 +209,7 @@ void MicroWakeWord::OnWakeWordDetected(std::function<void(const std::string& wak
 }
 
 std::vector<std::string> MicroWakeWord::GetWakeWords() const {
-    if (interpreter_ == nullptr || wake_word_display_.empty()) {
+    if (!tflite_ || !tflite_->interpreter || wake_word_display_.empty()) {
         return {};
     }
     return {wake_word_display_};
@@ -238,7 +242,7 @@ void MicroWakeWord::FeedMono(const int16_t* data, size_t samples) {
 }
 
 void MicroWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono) {
-    if (interpreter_ == nullptr || data == nullptr || samples == 0) {
+    if (!tflite_ || !tflite_->interpreter || data == nullptr || samples == 0) {
         return;
     }
 
@@ -281,7 +285,7 @@ bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count) {
         return false;
     }
 
-    TfLiteTensor* input = interpreter_->input(0);
+    TfLiteTensor* input = tflite_->interpreter->input(0);
     const float in_scale = input->params.scale;
     const int32_t in_zero = input->params.zero_point;
     const size_t offset = static_cast<size_t>(accumulated_frames_) * kFeatureSliceSize;
@@ -315,12 +319,12 @@ bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count) {
     }
     accumulated_frames_ = 0;
 
-    if (interpreter_->Invoke() != kTfLiteOk) {
+    if (tflite_->interpreter->Invoke() != kTfLiteOk) {
         ESP_LOGE(TAG, "TFLite Invoke failed");
         return false;
     }
 
-    TfLiteTensor* out = interpreter_->output(0);
+    TfLiteTensor* out = tflite_->interpreter->output(0);
     float prob = 0.0f;
     if (out->type == kTfLiteUInt8) {
         prob = (static_cast<float>(out->data.uint8[0]) - out->params.zero_point) * out->params.scale;

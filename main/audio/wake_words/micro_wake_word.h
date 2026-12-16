@@ -22,12 +22,6 @@
 
 struct FrontendState;
 
-namespace tflite {
-class MicroInterpreter;
-class MicroResourceVariables;
-class MicroAllocator;
-}  // namespace tflite
-
 class MicroWakeWord : public WakeWord {
 public:
     MicroWakeWord();
@@ -71,12 +65,12 @@ private:
     std::vector<int16_t> input_buffer_;
     std::deque<float> recent_probabilities_;
 
+    struct TfliteState;
+
     FrontendState* frontend_state_ = nullptr;
     uint8_t* tensor_arena_ = nullptr;
     uint8_t* var_arena_ = nullptr;
-    tflite::MicroResourceVariables* resource_variables_ = nullptr;
-    tflite::MicroInterpreter* interpreter_ = nullptr;
-    void* op_resolver_ = nullptr;
+    std::unique_ptr<TfliteState> tflite_;
 
     TaskHandle_t wake_word_encode_task_ = nullptr;
     StaticTask_t* wake_word_encode_task_buffer_ = nullptr;
