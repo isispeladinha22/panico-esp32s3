@@ -197,9 +197,9 @@ bool MicroWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* /*models_list*
 void MicroWakeWord::ResetStreamingState() {
     accumulated_frames_ = 0;
     recent_probabilities_.clear();
-    if (frontend_state_ != nullptr) {
-        FrontendReset(frontend_state_);
-    }
+    // Do NOT call FrontendReset(frontend_state_) here: resetting microfrontend
+    // wipes the PCAN/noise-reduction room noise floor and causes missed wakes
+    // for several seconds after returning to standby.
     if (tflite_ && tflite_->interpreter) {
         tflite_->interpreter->Reset();
     }
@@ -366,6 +366,12 @@ bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count, size
     const bool is_speaking =
         Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
     const float active_cutoff = is_speaking ? speaking_probability_cutoff_ : probability_cutoff_;
+    const int64_t now_us = esp_timer_get_time();
+    if (prob >= 0.35f && (now_us - last_debug_log_us_) >= 800000LL) {
+        last_debug_log_us_ = now_us;
+        ESP_LOGI(TAG, "prob=%.3f avg=%.3f (cutoff=%.2f speaking=%d)",
+                 prob, avg_prob, active_cutoff, is_speaking ? 1 : 0);
+    }
     if (avg_prob >= active_cutoff) {
         ESP_LOGI(TAG, "Wake word '%s' detected! avg_prob=%.3f (cutoff=%.2f, speaking=%d)",
                  wake_word_display_.c_str(), avg_prob, active_cutoff, is_speaking ? 1 : 0);

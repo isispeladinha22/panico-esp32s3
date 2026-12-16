@@ -98,7 +98,7 @@ config MICRO_WAKE_WORD_DISPLAY
 
 config MICRO_WAKE_WORD_THRESHOLD
     int "MicroWakeWord Detection Threshold (%)"
-    default 78
+    default 72
     range 1 99
     depends on USE_MICRO_WAKE_WORD
     help
