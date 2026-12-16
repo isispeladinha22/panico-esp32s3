@@ -17,20 +17,25 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    container:
-      image: espressif/idf:release-v6.1
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Check panico.tflite exists
+        run: ls -lh main/audio/wake_words/models/panico.tflite
+
+      - name: Install ESP-IDF v6.1 (no Docker Hub)
+        shell: bash
         run: |
-          ls -lh main/audio/wake_words/models/panico.tflite
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq git wget flex bison gperf python3 python3-pip python3-venv cmake ninja-build ccache libffi-dev libssl-dev dfu-util libusb-1.0-0
+          git clone --depth 1 --branch release/v6.1 --recursive --shallow-submodules https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          "$HOME/esp-idf/install.sh" esp32s3
 
       - name: Build ESP32-S3 firmware
         shell: bash
         run: |
-          source /opt/esp/idf/export.sh
+          source "$HOME/esp-idf/export.sh"
           idf.py set-target esp32s3
           idf.py build
           idf.py merge-bin -o panico-s3-merged.bin
