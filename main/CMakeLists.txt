@@ -42,6 +42,7 @@ set(INCLUDE_DIRS "." "display" "display/lvgl_display" "display/lvgl_display/jpg"
 list(APPEND SOURCES
     "boards/common/board.cc"
     "boards/common/wifi_board.cc"
+    "boards/common/backlight.cc"
     "boards/common/button.cc"
     "boards/common/portal_settings.cc"
     "boards/common/power_save_timer.cc"
