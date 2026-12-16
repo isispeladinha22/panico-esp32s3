@@ -261,10 +261,15 @@ void MicroWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono) 
     }
 
     while (input_buffer_.size() >= static_cast<size_t>(kFeatureStepSamples) && running_) {
+        size_t consumed = 0;
+        const bool detected = ProcessAudioChunk(input_buffer_.data(), input_buffer_.size(), consumed);
+        if (consumed == 0) {
+            break;
+        }
 #if CONFIG_SEND_WAKE_WORD_DATA
-        wake_word_audio_cache_.Store(input_buffer_.data(), kFeatureStepSamples);
+        wake_word_audio_cache_.Store(input_buffer_.data(), consumed);
 #endif
-        if (ProcessAudioChunk(input_buffer_.data(), kFeatureStepSamples)) {
+        if (detected) {
             last_detected_wake_word_ = wake_word_display_;
             running_ = false;
             input_buffer_.clear();
@@ -274,13 +279,13 @@ void MicroWakeWord::FeedSamples(const int16_t* data, size_t samples, bool mono) 
             }
             break;
         }
-        input_buffer_.erase(input_buffer_.begin(), input_buffer_.begin() + kFeatureStepSamples);
+        input_buffer_.erase(input_buffer_.begin(), input_buffer_.begin() + consumed);
     }
 }
 
-bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count) {
-    size_t num_samples_read = 0;
-    FrontendOutput output = FrontendProcessSamples(frontend_state_, samples, count, &num_samples_read);
+bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count, size_t& samples_consumed) {
+    samples_consumed = 0;
+    FrontendOutput output = FrontendProcessSamples(frontend_state_, samples, count, &samples_consumed);
     if (output.size != static_cast<size_t>(kFeatureSliceSize)) {
         return false;
     }

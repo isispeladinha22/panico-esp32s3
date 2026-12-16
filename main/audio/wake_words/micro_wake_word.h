@@ -47,7 +47,7 @@ private:
     static constexpr size_t kVarArenaSize = 32 * 1024;
 
     void FeedSamples(const int16_t* data, size_t samples, bool mono);
-    bool ProcessAudioChunk(const int16_t* samples, size_t count);
+    bool ProcessAudioChunk(const int16_t* samples, size_t count, size_t& samples_consumed);
     void ResetStreamingState();
 
     AudioCodec* codec_ = nullptr;

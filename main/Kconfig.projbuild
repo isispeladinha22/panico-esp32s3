@@ -98,7 +98,7 @@ config MICRO_WAKE_WORD_DISPLAY
 
 config MICRO_WAKE_WORD_THRESHOLD
     int "MicroWakeWord Detection Threshold (%)"
-    default 90
+    default 78
     range 1 99
     depends on USE_MICRO_WAKE_WORD
     help
@@ -106,7 +106,7 @@ config MICRO_WAKE_WORD_THRESHOLD
 
 config MICRO_WAKE_WORD_SLIDING_WINDOW
     int "MicroWakeWord Sliding Window Size (frames)"
-    default 5
+    default 4
     range 1 20
     depends on USE_MICRO_WAKE_WORD
     help
