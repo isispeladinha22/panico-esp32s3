@@ -156,7 +156,10 @@ bool AfeAudioEngine::Initialize(AudioCodec* codec, int frame_duration_ms,
 
     afe_config->aec_init = codec_->input_reference();
     afe_config->aec_mode = AEC_MODE_FD_LOW_COST;
-    afe_config->aec_nlp_level = AEC_NLP_LEVEL_VERYAGGR;
+    // Keep ESP-SR default aec_nlp_level (avoid VERYAGGR crushing near-end barge-in voice)
+    ESP_LOGI(TAG, "AFE AEC config: init=%d mode=%d nlp=%d format=%s",
+             afe_config->aec_init ? 1 : 0, static_cast<int>(afe_config->aec_mode),
+             static_cast<int>(afe_config->aec_nlp_level), input_format.c_str());
     afe_config->ns_init = false;
     afe_config->vad_init = kUseAfeForVoiceProcessing;
     afe_config->vad_mode = VAD_MODE_0;

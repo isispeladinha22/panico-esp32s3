@@ -382,10 +382,20 @@ bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count, size
         Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking;
     const float active_cutoff = is_speaking ? speaking_probability_cutoff_ : probability_cutoff_;
     const int64_t now_us = esp_timer_get_time();
-    if (prob >= 0.35f && (now_us - last_debug_log_us_) >= 800000LL) {
+    const bool log_high_prob = (prob >= 0.35f) && ((now_us - last_debug_log_us_) >= 800000LL);
+    const bool log_speaking_diag = is_speaking && ((now_us - last_debug_log_us_) >= 1500000LL);
+    if (log_high_prob || log_speaking_diag) {
+        int32_t peak = 0;
+        for (size_t i = 0; i < count; ++i) {
+            int32_t v = static_cast<int32_t>(samples[i]);
+            int32_t a = v < 0 ? -v : v;
+            if (a > peak) {
+                peak = a;
+            }
+        }
         last_debug_log_us_ = now_us;
-        ESP_LOGI(TAG, "prob=%.3f avg=%.3f (cutoff=%.2f speaking=%d)",
-                 prob, avg_prob, active_cutoff, is_speaking ? 1 : 0);
+        ESP_LOGI(TAG, "prob=%.3f avg=%.3f peak=%ld (cutoff=%.2f speaking=%d)",
+                 prob, avg_prob, static_cast<long>(peak), active_cutoff, is_speaking ? 1 : 0);
     }
     if (avg_prob >= active_cutoff) {
         ESP_LOGI(TAG, "Wake word '%s' detected! avg_prob=%.3f (cutoff=%.2f, speaking=%d)",

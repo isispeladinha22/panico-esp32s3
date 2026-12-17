@@ -74,19 +74,26 @@ protected:
     }
 
     void EnableOutput(bool enable) override {
-        if (!enable) {
+        {
             std::lock_guard<std::mutex> lock(ref_mutex_);
             ref_head_ = 0;
             ref_tail_ = 0;
             ref_count_ = 0;
             resample_phase_ = 0;
+            if (enable) {
+                // Pre-seed 40 ms (640 samples @ 16 kHz) of silence to match TX DMA playback latency
+                for (size_t i = 0; i < kRefPreDelaySamples; ++i) {
+                    PushReferenceSampleLocked(0);
+                }
+            }
         }
         NoAudioCodecSimplex::EnableOutput(enable);
     }
 
 private:
-    static constexpr size_t kRefRingCapacity = 4096;  // 256 ms @ 16 kHz
-    static constexpr size_t kRefMaxBacklog = 2048;    // Keep reference within 128 ms of mic
+    static constexpr size_t kRefRingCapacity = 4096;     // 256 ms @ 16 kHz
+    static constexpr size_t kRefMaxBacklog = 2048;       // Keep reference within 128 ms of mic
+    static constexpr size_t kRefPreDelaySamples = 640;   // 40 ms DMA alignment delay @ 16 kHz
 
     void PushReferenceSampleLocked(int16_t sample) {
         if (ref_count_ >= kRefMaxBacklog) {
