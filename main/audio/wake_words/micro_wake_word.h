@@ -55,8 +55,8 @@ private:
     std::string wake_word_display_;
     std::string last_detected_wake_word_;
 
-    float probability_cutoff_ = 0.65f;
-    float speaking_probability_cutoff_ = 0.70f;
+    float probability_cutoff_ = 0.58f;
+    float speaking_probability_cutoff_ = 0.62f;
     size_t sliding_window_size_ = 3;
     int input_frames_per_invoke_ = 3;
     int accumulated_frames_ = 0;
