@@ -15,6 +15,13 @@ enum class EyeColor {
     kRed,
 };
 
+enum class EyeAnimMode {
+    kNone,
+    kBlinkBoth,
+    kAlternateBlueRed,
+    kWinkRight,
+};
+
 class EyesLed : public Led {
 public:
     EyesLed(gpio_num_t left_white, gpio_num_t left_blue, gpio_num_t left_red,
@@ -22,15 +29,20 @@ public:
     ~EyesLed() override;
 
     void OnStateChanged() override;
+    void OnEmotion(const char* emotion);
+    void OnAssistantMessage(const char* text);
 
     void SetSolid(EyeColor color);
     void StartBlink(EyeColor color, int interval_ms);
+    void StartAlternateBlueRed(int interval_ms = 350);
+    void TriggerWink(EyeColor base_color = EyeColor::kWhite, int duration_ms = 280);
     void TurnOff();
 
 private:
-    void ApplyOutputsLocked(EyeColor color);
-    void StopBlinkTimerLocked();
-    void OnBlinkTimer();
+    void ApplyPairLocked(EyeColor left, EyeColor right);
+    void StopAnimTimerLocked();
+    void OnAnimTimer();
+    static bool ContainsSwearWord(const char* text);
 
     gpio_num_t left_white_;
     gpio_num_t left_blue_;
@@ -40,9 +52,10 @@ private:
     gpio_num_t right_red_;
 
     std::mutex mutex_;
-    esp_timer_handle_t blink_timer_ = nullptr;
-    EyeColor blink_color_ = EyeColor::kOff;
-    bool blink_phase_on_ = false;
+    esp_timer_handle_t anim_timer_ = nullptr;
+    EyeAnimMode anim_mode_ = EyeAnimMode::kNone;
+    EyeColor anim_color_ = EyeColor::kOff;
+    bool anim_phase_ = false;
 };
 
 #endif // _EYES_LED_H_
