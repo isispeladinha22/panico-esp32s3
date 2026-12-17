@@ -86,9 +86,13 @@ bool MicroWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* /*models_list*
         return false;
     }
 
-    // Initialize micro_speech frontend matching pymicro-features parameters
+    // Allocate microfrontend & TFLite arenas in internal SRAM for ~5x faster real-time inference
     frontend_state_ = static_cast<FrontendState*>(
-        heap_caps_calloc(1, sizeof(FrontendState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        heap_caps_calloc(1, sizeof(FrontendState), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (frontend_state_ == nullptr) {
+        frontend_state_ = static_cast<FrontendState*>(
+            heap_caps_calloc(1, sizeof(FrontendState), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
     if (frontend_state_ == nullptr) {
         ESP_LOGE(TAG, "Failed to allocate FrontendState");
         return false;
@@ -118,11 +122,19 @@ bool MicroWakeWord::Initialize(AudioCodec* codec, srmodel_list_t* /*models_list*
     }
 
     tensor_arena_ = static_cast<uint8_t*>(
-        heap_caps_aligned_alloc(16, kTensorArenaSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        heap_caps_aligned_alloc(16, kTensorArenaSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (tensor_arena_ == nullptr) {
+        tensor_arena_ = static_cast<uint8_t*>(
+            heap_caps_aligned_alloc(16, kTensorArenaSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
     var_arena_ = static_cast<uint8_t*>(
-        heap_caps_aligned_alloc(16, kVarArenaSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+        heap_caps_aligned_alloc(16, kVarArenaSize, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+    if (var_arena_ == nullptr) {
+        var_arena_ = static_cast<uint8_t*>(
+            heap_caps_aligned_alloc(16, kVarArenaSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    }
     if (tensor_arena_ == nullptr || var_arena_ == nullptr) {
-        ESP_LOGE(TAG, "Failed to allocate TFLite arenas in PSRAM");
+        ESP_LOGE(TAG, "Failed to allocate TFLite arenas");
         return false;
     }
 
@@ -300,16 +312,18 @@ bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count, size
     const int32_t in_zero = input->params.zero_point;
     const size_t offset = static_cast<size_t>(accumulated_frames_) * kFeatureSliceSize;
 
-    // microWakeWord scales frontend uint16 values by 0.0390625 (1 / 25.6) before quantization
-    constexpr float kFrontendScale = 0.0390625f;
+    // Exact ESPHome micro_wake_word integer quantization: ((val * 256) + 333) / 666 - 128
     if (input->type == kTfLiteInt8) {
+        constexpr int32_t kValueScale = 256;
+        constexpr int32_t kValueDiv = 666;
         int8_t* dst = input->data.int8 + offset;
         for (int i = 0; i < kFeatureSliceSize; ++i) {
-            const float fval = static_cast<float>(output.values[i]) * kFrontendScale;
-            const int32_t q = static_cast<int32_t>(std::lroundf(fval / in_scale)) + in_zero;
+            int32_t q = ((static_cast<int32_t>(output.values[i]) * kValueScale) + (kValueDiv / 2)) / kValueDiv;
+            q += -128;
             dst[i] = static_cast<int8_t>(std::clamp<int32_t>(q, -128, 127));
         }
     } else if (input->type == kTfLiteUInt8) {
+        constexpr float kFrontendScale = 0.0390625f;
         uint8_t* dst = input->data.uint8 + offset;
         for (int i = 0; i < kFeatureSliceSize; ++i) {
             const float fval = static_cast<float>(output.values[i]) * kFrontendScale;
@@ -317,6 +331,7 @@ bool MicroWakeWord::ProcessAudioChunk(const int16_t* samples, size_t count, size
             dst[i] = static_cast<uint8_t>(std::clamp<int32_t>(q, 0, 255));
         }
     } else {
+        constexpr float kFrontendScale = 0.0390625f;
         float* dst = input->data.f + offset;
         for (int i = 0; i < kFeatureSliceSize; ++i) {
             dst[i] = static_cast<float>(output.values[i]) * kFrontendScale;

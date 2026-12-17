@@ -43,8 +43,8 @@ private:
     static constexpr int kSampleRate = 16000;
     static constexpr int kFeatureStepSamples = 160;   // 10 ms at 16 kHz
     static constexpr int kFeatureSliceSize = 40;      // 40 mel filterbanks
-    static constexpr size_t kTensorArenaSize = 96 * 1024;
-    static constexpr size_t kVarArenaSize = 32 * 1024;
+    static constexpr size_t kTensorArenaSize = 40 * 1024;
+    static constexpr size_t kVarArenaSize = 16 * 1024;
 
     void FeedSamples(const int16_t* data, size_t samples, bool mono);
     bool ProcessAudioChunk(const int16_t* samples, size_t count, size_t& samples_consumed);
@@ -55,9 +55,9 @@ private:
     std::string wake_word_display_;
     std::string last_detected_wake_word_;
 
-    float probability_cutoff_ = 0.72f;
-    float speaking_probability_cutoff_ = 0.80f;
-    size_t sliding_window_size_ = 4;
+    float probability_cutoff_ = 0.65f;
+    float speaking_probability_cutoff_ = 0.70f;
+    size_t sliding_window_size_ = 3;
     int input_frames_per_invoke_ = 3;
     int accumulated_frames_ = 0;
     int64_t ignore_until_us_ = 0;
